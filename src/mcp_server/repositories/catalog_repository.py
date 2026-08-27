@@ -76,26 +76,35 @@ class CatalogRepository:
             tables = inspector.get_table_names(schema=schema)
             views = inspector.get_view_names(schema=schema)
             materialized_views = inspector.get_materialized_view_names(schema=schema)
+            foreign_tables = inspector.get_foreign_table_names(schema=schema)
 
             tables_result = [{"table_name": name, "table_type": "table"} for name in tables]
             views_result = [{"table_name": name, "table_type": "view"} for name in views]
             materialized_views_result = [
                 {"table_name": name, "table_type": "materialized view"} for name in materialized_views
             ]
+            foreign_tables_result = [
+                {"table_name": name, "table_type": "foreign table"} for name in foreign_tables
+            ]
 
-            all_rows = tables_result + views_result + materialized_views_result
+            all_rows = tables_result + views_result + materialized_views_result + foreign_tables_result
 
-            allowed = []
-            for row in all_rows:
-                result = sync_conn.exec_driver_sql(
-                    "SELECT has_table_privilege(format('%%I.%%I', %s::text, %s::text), 'SELECT')",
-                    (schema, row["table_name"]),
-                )
-                has_access = result.scalar()
-                if has_access:
-                    allowed.append(row)
+            if not all_rows:
+                return []
 
-            return allowed
+            table_names = [row["table_name"] for row in all_rows]
+            result = sync_conn.exec_driver_sql(
+                """
+                SELECT
+                    unnest AS table_name,
+                    has_table_privilege(format('%%I.%%I', %s::text, unnest), 'SELECT') AS has_access
+                FROM unnest(%s::text[])
+                """,
+                (schema, table_names),
+            )
+            access_map = {row["table_name"]: row["has_access"] for row in result.mappings().all()}
+
+            return [row for row in all_rows if access_map.get(row["table_name"])]
 
         return await self._run_inspection(_inspect)
 
