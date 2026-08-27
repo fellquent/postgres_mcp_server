@@ -1,179 +1,143 @@
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
-from mcp_server.config import DbSettings
-from mcp_server.repositories.connection import get_cursor
+from sqlalchemy import inspect
+from sqlalchemy.engine import Connection
+from sqlalchemy.engine.reflection import Inspector
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from mcp_server.repositories.connection import get_connection
 
 logger = logging.getLogger(__name__)
 
 
 class CatalogRepository:
-    """Reads schema metadata out of the database
+    """Reads schema metadata out of the database.
 
-    Uses pg_catalog rather than information_schema wherever constraints are
-    involved: those views are filtered by ownership and by privileges other
-    than SELECT, so they return nothing at all for a read-only role.
+    Uses SQLAlchemy's Inspector, which reads pg_catalog under the hood. That
+    matters for a read-only role: the information_schema views are filtered by
+    ownership and by privileges other than SELECT, so hand-written queries
+    against them return nothing at all for mcp_ro.
+
+    Inspector does no privilege filtering of its own, so list_tables checks
+    has_table_privilege explicitly -- otherwise the caller is shown tables it
+    cannot actually read.
+
+    Every method runs through _run_inspection, which hops into a sync context
+    (Inspector has no async API) and translates driver errors into ValueError.
     """
 
-    def __init__(self, db_settings: DbSettings):
-        self._db_settings = db_settings
+    def __init__(self, engine: AsyncEngine):
+        self._engine = engine
 
-    async def _execute_query(
-        self, query: str, params: tuple | None = None
-    ) -> list[dict[str, Any]]:
-        # one place covers every catalog query; DEBUG because these are spam
-        # unless something is slow
+    async def _run_inspection(self, fn: Callable[[Connection], Any]) -> Any:
         started = time.perf_counter()
-        async with get_cursor(self._db_settings) as cursor:
-            await cursor.execute(query, params)
-            rows = await cursor.fetchall()
+        async with get_connection(self._engine) as conn:
+            try:
+                result = await conn.run_sync(fn)
+            except DBAPIError as e:
+                logger.warning(
+                    "catalog inspection failed after %.1f ms: %s",
+                    (time.perf_counter() - started) * 1000,
+                    e.orig,
+                )
+                raise ValueError(f"Catalog inspection failed: {e.orig}") from e
             logger.debug(
-                "catalog query: %d rows in %.1f ms | params=%s",
-                len(rows),
+                "catalog inspection ok in %.1f ms",
                 (time.perf_counter() - started) * 1000,
-                params,
             )
-            return rows
+            return result
 
     async def list_schemas(self) -> list[str]:
-        rows = await self._execute_query(
-            """
-            SELECT nspname AS schema_name
-            FROM pg_namespace
-            WHERE nspname !~ '^pg_'
-              AND nspname <> 'information_schema'
-              AND has_schema_privilege(nspname, 'USAGE')
-            ORDER BY nspname
-            """,
-        )
-        return [row["schema_name"] for row in rows]
+        # raw SQL, not Inspector: has_schema_privilege() has no Inspector
+        # equivalent, and pg_% is a pattern (pg_temp_N, pg_toast, future
+        # extensions) that a hardcoded exclusion list can't keep up with
+        def _inspect(sync_conn: Connection):
+            result = sync_conn.exec_driver_sql(
+                """
+                SELECT nspname AS schema_name
+                FROM pg_namespace
+                WHERE nspname !~ '^pg_'
+                AND nspname <> 'information_schema'
+                AND has_schema_privilege(nspname, 'USAGE')
+                ORDER BY nspname
+                """
+            )
+            return [row["schema_name"] for row in result.mappings().all()]
+
+        return await self._run_inspection(_inspect)
 
     async def list_tables(self, schema: str) -> list[dict[str, str]]:
-        # pg_class, not information_schema.tables: that view omits materialized
-        # views entirely. has_table_privilege replaces the privilege filtering
-        # information_schema was doing for us implicitly.
-        return await self._execute_query(
-            """
-            SELECT
-                cl.relname AS table_name,
-                CASE cl.relkind
-                    WHEN 'r' THEN 'table'
-                    WHEN 'p' THEN 'partitioned table'
-                    WHEN 'v' THEN 'view'
-                    WHEN 'm' THEN 'materialized view'
-                    WHEN 'f' THEN 'foreign table'
-                END AS table_type
-            FROM pg_class cl
-            JOIN pg_namespace nsp ON nsp.oid = cl.relnamespace
-            WHERE nsp.nspname = %s
-              AND cl.relkind IN ('r', 'p', 'v', 'm', 'f')
-              AND has_table_privilege(cl.oid, 'SELECT')
-            ORDER BY cl.relname
-            """,
-            (schema,),
-        )
+        def _inspect(sync_conn: Connection):
+            inspector: Inspector = inspect(sync_conn)
+            tables = inspector.get_table_names(schema=schema)
+            views = inspector.get_view_names(schema=schema)
+            materialized_views = inspector.get_materialized_view_names(schema=schema)
+
+            tables_result = [{"table_name": name, "table_type": "table"} for name in tables]
+            views_result = [{"table_name": name, "table_type": "view"} for name in views]
+            materialized_views_result = [
+                {"table_name": name, "table_type": "materialized view"} for name in materialized_views
+            ]
+
+            all_rows = tables_result + views_result + materialized_views_result
+
+            allowed = []
+            for row in all_rows:
+                result = sync_conn.exec_driver_sql(
+                    "SELECT has_table_privilege(format('%%I.%%I', %s::text, %s::text), 'SELECT')",
+                    (schema, row["table_name"]),
+                )
+                has_access = result.scalar()
+                if has_access:
+                    allowed.append(row)
+
+            return allowed
+
+        return await self._run_inspection(_inspect)
 
     async def describe_table(self, schema: str, table: str) -> list[dict[str, Any]]:
-        # format_type keeps length and precision - character varying(50),
-        # numeric(10,2) - which information_schema.data_type throws away.
-        # attnum > 0 skips system columns; attisdropped skips the tombstones
-        # dropped columns leave behind.
-        return await self._execute_query(
-            """
-            SELECT
-                att.attname                               AS column_name,
-                format_type(att.atttypid, att.atttypmod)  AS data_type,
-                NOT att.attnotnull                        AS is_nullable,
-                pg_get_expr(def.adbin, def.adrelid)       AS column_default,
-                col_description(att.attrelid, att.attnum) AS comment
-            FROM pg_attribute att
-            JOIN pg_class     cl  ON cl.oid  = att.attrelid
-            JOIN pg_namespace nsp ON nsp.oid = cl.relnamespace
-            LEFT JOIN pg_attrdef def
-                ON def.adrelid = att.attrelid AND def.adnum = att.attnum
-            WHERE nsp.nspname = %s
-              AND cl.relname  = %s
-              AND att.attnum > 0
-              AND NOT att.attisdropped
-            ORDER BY att.attnum
-            """,
-            (schema, table),
-        )
+        def _inspect(sync_conn):
+            inspector: Inspector = inspect(sync_conn)
+            result = inspector.get_columns(table, schema=schema)
+            return [
+                {
+                    "column_name": col["name"],
+                    "data_type": str(col["type"]),
+                    "is_nullable": col["nullable"],
+                    "column_default": col["default"],
+                    "comment": col.get("comment"),
+                }
+                for col in result
+            ]
+
+        return await self._run_inspection(_inspect)
 
     async def get_primary_key(self, schema: str, table: str) -> list[str]:
-        # conkey holds column positions; unnesting WITH ORDINALITY preserves
-        # key order, which matters for composite keys.
-        # relname is compared as an exact string, so "Orders" and "orders" stay
-        # distinct - a ::regclass cast would fold the case and answer about
-        # the wrong table.
-        rows = await self._execute_query(
-            """
-            SELECT att.attname AS column_name
-            FROM pg_constraint con
-            JOIN pg_class     cl  ON cl.oid  = con.conrelid
-            JOIN pg_namespace nsp ON nsp.oid = cl.relnamespace
-            JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
-                ON TRUE
-            JOIN pg_attribute att
-                ON att.attrelid = con.conrelid AND att.attnum = k.attnum
-            WHERE con.contype = 'p'
-              AND nsp.nspname = %s
-              AND cl.relname  = %s
-            ORDER BY k.ord
-            """,
-            (schema, table),
-        )
-        return [row["column_name"] for row in rows]
+        def _inspect(sync_conn):
+            inspector: Inspector = inspect(sync_conn)
+            result = inspector.get_pk_constraint(table, schema=schema)
+            return result["constrained_columns"]
+
+        return await self._run_inspection(_inspect)
 
     async def get_foreign_keys(self, schema: str, table: str) -> list[dict[str, Any]]:
-        # conkey and confkey are parallel arrays of column positions; unnesting
-        # both together pairs each local column with the right foreign one.
-        # Joining them separately produces a cartesian product - a two-column
-        # key would come back as four rows with three of the pairs invented.
-        rows = await self._execute_query(
-            """
-            SELECT
-                con.conname   AS constraint_name,
-                att.attname   AS column_name,
-                nsp_f.nspname AS foreign_schema,
-                cl_f.relname  AS foreign_table,
-                att_f.attname AS foreign_column
-            FROM pg_constraint con
-            JOIN pg_class     cl    ON cl.oid    = con.conrelid
-            JOIN pg_namespace nsp   ON nsp.oid   = cl.relnamespace
-            JOIN pg_class     cl_f  ON cl_f.oid  = con.confrelid
-            JOIN pg_namespace nsp_f ON nsp_f.oid = cl_f.relnamespace
-            JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY
-                AS k(local_att, foreign_att, ord) ON TRUE
-            JOIN pg_attribute att
-                ON att.attrelid   = con.conrelid  AND att.attnum   = k.local_att
-            JOIN pg_attribute att_f
-                ON att_f.attrelid = con.confrelid AND att_f.attnum = k.foreign_att
-            WHERE con.contype = 'f'
-              AND nsp.nspname = %s
-              AND cl.relname  = %s
-            ORDER BY con.conname, k.ord
-            """,
-            (schema, table),
-        )
-        return self._group_foreign_keys(rows)
+        def _inspect(sync_conn):
+            inspector: Inspector = inspect(sync_conn)
+            result = inspector.get_foreign_keys(table, schema=schema)
+            default_schema = inspector.default_schema_name
+            return [
+                {
+                    "constraint_name": fk["name"],
+                    "columns": fk["constrained_columns"],
+                    "foreign_schema": fk["referred_schema"] or default_schema,
+                    "foreign_table": fk["referred_table"],
+                    "foreign_columns": fk["referred_columns"],
+                } 
+                for fk in result
+            ]
 
-    @staticmethod
-    def _group_foreign_keys(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        # the query returns one row per column; callers want one entry per
-        # constraint, with columns and foreign_columns parallel
-        grouped: dict[str, dict[str, Any]] = {}
-        for row in rows:
-            key = row["constraint_name"]
-            if key not in grouped:
-                grouped[key] = {
-                    "constraint_name": key,
-                    "columns": [],
-                    "foreign_schema": row["foreign_schema"],
-                    "foreign_table": row["foreign_table"],
-                    "foreign_columns": [],
-                }
-            grouped[key]["columns"].append(row["column_name"])
-            grouped[key]["foreign_columns"].append(row["foreign_column"])
-        return list(grouped.values())
+        return await self._run_inspection(_inspect)

@@ -9,6 +9,7 @@ from mcp_server.api.schema_tools import register as schema_register
 from mcp_server.config import DbSettings, Settings
 from mcp_server.logging_config import configure_logging
 from mcp_server.repositories.catalog_repository import CatalogRepository
+from mcp_server.repositories.connection import build_engine
 from mcp_server.repositories.query_repository import QueryRepository
 from mcp_server.services.introspection_service import IntrospectionService
 from mcp_server.services.query_service import QueryService
@@ -36,8 +37,10 @@ mcp.add_middleware(
     )
 )
 
-catalog_repository = CatalogRepository(db_settings)
-query_repository = QueryRepository(db_settings)
+engine = build_engine(db_settings=db_settings)
+
+catalog_repository = CatalogRepository(engine)
+query_repository = QueryRepository(engine)
 
 introspection_service = IntrospectionService(catalog_repository, settings)
 query_service = QueryService(query_repository, settings)

@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from mcp_server.logging_config import configure_logging
-from mcp_server.server import mcp, settings
+from mcp_server.server import engine, mcp, settings
 
 configure_logging(settings.log_level)
 
@@ -18,6 +18,7 @@ async def lifespan(app: FastAPI):
     # fastapi does not run the lifespan of mounted apps, so delegate explicitly
     async with mcp_app.lifespan(app):
         yield
+    await engine.dispose()
 
 
 app = FastAPI(lifespan=lifespan, title="Postgres MCP Server")

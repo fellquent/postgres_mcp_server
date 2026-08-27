@@ -1,14 +1,14 @@
 import logging
-import time as time_module
 from datetime import date, datetime, time
 from decimal import Decimal
+from time import perf_counter
 from typing import Any
 from uuid import UUID
 
-import psycopg
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncEngine
 
-from mcp_server.config import DbSettings
-from mcp_server.repositories.connection import get_cursor
+from mcp_server.repositories.connection import get_connection
 
 logger = logging.getLogger(__name__)
 
@@ -40,26 +40,26 @@ class QueryRepository:
     """Executes validated SQL!
     This class does not check the query's safety.
     """
-    def __init__(self, db_settings: DbSettings):
-        self._db_settings = db_settings
+    def __init__(self, engine: AsyncEngine):
+        self._engine = engine
 
     async def run_query(self, sql: str) -> list[dict[str, Any]]:
         logger.debug("executing: %s", sql)
-        started = time_module.perf_counter()
-        async with get_cursor(self._db_settings) as cursor:
+        started = perf_counter()
+        async with get_connection(self._engine) as conn:
             try:
-                await cursor.execute(sql)
-            except psycopg.Error as e:
+                result = await conn.exec_driver_sql(sql)
+            except DBAPIError as e:
                 logger.warning(
                     "query failed after %.1f ms: %s",
-                    (time_module.perf_counter() - started) * 1000,
+                    (perf_counter() - started) * 1000,
                     e,
                 )
-                raise ValueError(e) from e
-            rows = await cursor.fetchall()
+                raise ValueError(e.orig) from e
+            rows = [dict(row) for row in result.mappings().all()]
             logger.info(
                 "query ok: %d rows in %.1f ms",
                 len(rows),
-                (time_module.perf_counter() - started) * 1000,
+                (perf_counter() - started) * 1000,
             )
             return _coerce_rows(rows)

@@ -1,31 +1,33 @@
+from __future__ import annotations
+
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-import psycopg
-from psycopg.rows import dict_row
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from mcp_server.config import DbSettings
 
 
-# TODO: add a connection pool
-@asynccontextmanager
-async def get_cursor(db_settings: DbSettings):
-    connection = await psycopg.AsyncConnection.connect(
-        db_settings.url,
-        # {'id': 1, 'name': 'Alice', 'email': 'alice@example.com'}
-        row_factory=dict_row,
-        # set at connect time so every query inherits it
-        options=(
-            "-c default_transaction_read_only=on "
-            f"-c statement_timeout={db_settings.statement_timeout_ms}"
-        ),
+def build_engine(db_settings: DbSettings) -> AsyncEngine:
+    # one engine per process, built once in server.py, never per request
+    return create_async_engine(
+        db_settings.sqlalchemy_url,
+        connect_args={
+            "options": (
+                "-c default_transaction_read_only=on "
+                f"-c statement_timeout={db_settings.statement_timeout_ms}"
+            )
+        },
+        pool_size=5,
+        max_overflow=0,
     )
-    try:
-        async with connection.cursor() as cursor:
-            yield cursor
-    finally:
-        # always roll back; this server never commits
-        # rollback can itself fail if the connection died; still close it
+
+
+@asynccontextmanager
+async def get_connection(engine: AsyncEngine) -> AsyncGenerator[AsyncConnection]:
+    # same shape as the old get_cursor — caller gets a connection, rollback always
+    async with engine.connect() as conn:
         try:
-            await connection.rollback()
+            yield conn
         finally:
-            await connection.close()
+            await conn.rollback()

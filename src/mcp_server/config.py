@@ -33,6 +33,10 @@ class DbSettings(BaseSettings):
         password = quote_plus(self.password.get_secret_value())
         return f"postgresql://{user}:{password}@{self.host}:{self.port}/{self.name}"
 
+    @property
+    def sqlalchemy_url(self) -> str:
+        return (self.url).replace("postgresql://", "postgresql+psycopg://", 1)
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
