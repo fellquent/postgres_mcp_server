@@ -1,3 +1,5 @@
+"""Execution of already-validated SELECT statements."""
+
 import logging
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -14,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 def _coerce_value(value: Any) -> Any:
+    """Convert one database value into something JSON can represent."""
     # db types that json can't handle
     if isinstance(value, Decimal):
          # str not float, avoid precision loss
@@ -29,21 +32,34 @@ def _coerce_value(value: Any) -> Any:
     return value
 
 def _coerce_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Coerce every value in a row, returning a new dict."""
     # new dict
     return {key: _coerce_value(value) for key, value in row.items()}
 
 def _coerce_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Coerce every value in every row, leaving the input untouched."""
     return [_coerce_row(row) for row in rows]
 
 
 class QueryRepository:
-    """Executes validated SQL!
-    This class does not check the query's safety.
+    """Runs already-validated SQL and makes the results JSON-safe.
+
+    This class performs no safety checks of its own: callers must pass SQL that
+    has been through guard.validate_query. The database enforces read-only
+    access regardless, so a mistake here is a bug, not a breach.
     """
+
     def __init__(self, engine: AsyncEngine):
         self._engine = engine
 
     async def run_query(self, sql: str) -> list[dict[str, Any]]:
+        """Run `sql` and return its rows, JSON-safe.
+
+        The SQL must already have passed the guard: this method performs no
+        checks of its own. exec_driver_sql is used rather than text() so the
+        statement reaches the driver unparsed -- text() would treat a bare
+        :word in the query as a bind parameter.
+        """
         logger.debug("executing: %s", sql)
         started = perf_counter()
         async with get_connection(self._engine) as conn:

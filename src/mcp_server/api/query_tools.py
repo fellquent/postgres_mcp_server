@@ -1,9 +1,17 @@
+"""MCP tool for running read-only SELECT queries."""
+
 from typing import Any
 
 from fastmcp.exceptions import ToolError
 
 
 def register(mcp, service):
+    """Attach the query tool to `mcp`.
+
+    `mcp` is passed in rather than imported to avoid a circular import with
+    server.py. Guard rejections and database errors both arrive as ValueError
+    and are re-raised as ToolError so the caller sees the explanation.
+    """
 
     # TODO: decide if I need to implement required scope for this tool
     @mcp.tool()
@@ -35,7 +43,7 @@ def register(mcp, service):
         Notes:
             Check "truncated" before stating any total or drawing a conclusion
             about a whole table. When it is true the result was cut off at
-            max_rows and more rows may exist -- narrow the query with WHERE, or
+            max_rows and more rows definitely exist -- narrow the query with WHERE, or
             use COUNT/SUM in SQL rather than counting the returned rows.
             Values are JSON-safe: numeric and uuid arrive as strings, dates and
             timestamps as ISO-8601 strings, binary as "<N bytes>".

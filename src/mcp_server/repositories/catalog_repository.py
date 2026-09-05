@@ -1,3 +1,5 @@
+"""Schema introspection: what tables, columns and keys the database has."""
+
 import logging
 import time
 from collections.abc import Callable
@@ -34,6 +36,12 @@ class CatalogRepository:
         self._engine = engine
 
     async def _run_inspection(self, fn: Callable[[Connection], Any]) -> Any:
+        """Run a synchronous inspection callable against a pooled connection.
+
+        Inspector has no async API, so `fn` runs inside run_sync. Driver errors
+        become ValueError, which is what the API layer translates into a
+        message the caller can act on.
+        """
         started = time.perf_counter()
         async with get_connection(self._engine) as conn:
             try:
@@ -52,6 +60,7 @@ class CatalogRepository:
             return result
 
     async def list_schemas(self) -> list[str]:
+        """Schema names this connection may use, excluding system schemas."""
         # raw SQL, not Inspector: has_schema_privilege() has no Inspector
         # equivalent, and pg_% is a pattern (pg_temp_N, pg_toast, future
         # extensions) that a hardcoded exclusion list can't keep up with
@@ -71,6 +80,12 @@ class CatalogRepository:
         return await self._run_inspection(_inspect)
 
     async def list_tables(self, schema: str) -> list[dict[str, str]]:
+        """Relations in a schema, as {"table_name", "table_type"} entries.
+
+        Covers tables, views, materialized views and foreign tables. Results
+        are filtered to those the current role may SELECT from, in a single
+        query rather than one per relation.
+        """
         def _inspect(sync_conn: Connection):
             inspector: Inspector = inspect(sync_conn)
             tables = inspector.get_table_names(schema=schema)
@@ -109,6 +124,12 @@ class CatalogRepository:
         return await self._run_inspection(_inspect)
 
     async def describe_table(self, schema: str, table: str) -> list[dict[str, Any]]:
+        """Columns of one table, in declared order.
+
+        data_type keeps length and precision (VARCHAR(50), NUMERIC(10, 2)),
+        is_nullable is a real bool, and comment carries the column's COMMENT
+        text or None. Returns an empty list if the table does not exist.
+        """
         def _inspect(sync_conn):
             inspector: Inspector = inspect(sync_conn)
             result = inspector.get_columns(table, schema=schema)
@@ -126,6 +147,7 @@ class CatalogRepository:
         return await self._run_inspection(_inspect)
 
     async def get_primary_key(self, schema: str, table: str) -> list[str]:
+        """Primary key column names in key order; empty if there is none."""
         def _inspect(sync_conn):
             inspector: Inspector = inspect(sync_conn)
             result = inspector.get_pk_constraint(table, schema=schema)
@@ -134,6 +156,11 @@ class CatalogRepository:
         return await self._run_inspection(_inspect)
 
     async def get_foreign_keys(self, schema: str, table: str) -> list[dict[str, Any]]:
+        """Foreign keys of a table, one entry per constraint.
+
+        `columns` and `foreign_columns` are parallel lists: position 0
+        references position 0, which is what makes composite keys readable.
+        """
         def _inspect(sync_conn):
             inspector: Inspector = inspect(sync_conn)
             result = inspector.get_foreign_keys(table, schema=schema)

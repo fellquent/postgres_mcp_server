@@ -1,3 +1,11 @@
+"""Validation of caller-supplied SQL before it reaches the database.
+
+This is a usability layer, not the security boundary. The database role has
+SELECT only and every connection runs in a read-only transaction, so a write
+that slipped past this guard would still be refused. What the guard adds is a
+clear, actionable message instead of a Postgres permission error.
+"""
+
 import sqlglot
 from sqlglot import exp, parse
 
@@ -16,6 +24,17 @@ FORBIDDEN_TYPES = tuple(FORBIDDEN_NODE_TYPES)
 
 
 def validate_query(sql_query: str, max_rows: int) -> str:
+    """Check that `sql_query` is a single read-only SELECT and cap its LIMIT.
+
+    Returns the query re-rendered from its parse tree, with a LIMIT of at most
+    `max_rows`. A smaller limit set by the caller is left alone.
+
+    Raises ValueError, with a message naming what was rejected, if the query
+    fails to parse, contains more than one statement, is not a SELECT or UNION,
+    or contains a write anywhere in its tree -- including inside a CTE, and
+    including SELECT ... INTO and FOR UPDATE, which have a SELECT root and no
+    write node of their own.
+    """
 
     try:
         statements = parse(sql=sql_query, dialect="postgres")

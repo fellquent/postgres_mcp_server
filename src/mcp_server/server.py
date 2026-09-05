@@ -1,3 +1,9 @@
+"""Composition root: builds every object and wires the tools together.
+
+This is the only module that sees all three layers. Both api modules export a
+function named register, hence the aliased imports.
+"""
+
 import logging
 
 from fastmcp import FastMCP
@@ -50,5 +56,6 @@ query_register(mcp, query_service)
 
 
 def main():
+    """Entry point for the stdio transport (`python -m mcp_server`)."""
     configure_logging(settings.log_level)
     mcp.run()

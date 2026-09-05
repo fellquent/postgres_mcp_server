@@ -1,9 +1,17 @@
+"""MCP tools for browsing the database schema."""
+
 from typing import Any
 
 from fastmcp.exceptions import ToolError
 
 
 def register(mcp, service):
+    """Attach the schema tools to `mcp`.
+
+    `mcp` is passed in rather than imported: server.py imports this module, so
+    importing it back would be circular. Service errors are re-raised as
+    ToolError, which is what reaches the caller as a readable message.
+    """
     @mcp.tool
     async def list_tables(schema: str = "public") -> list[dict[str, str]]:
         """List the tables and views in a database schema.
@@ -82,8 +90,8 @@ def register(mcp, service):
             }
 
         Notes:
-            data_type carries length and precision -- "character varying(50)",
-            "numeric(10,2)" -- so respect those limits when writing values.
+            data_type carries length and precision -- "VARCHAR(50)",
+            "NUMERIC(10, 2)" -- so respect those limits when writing values.
             is_nullable is a boolean. comment is the column's COMMENT text,
             or null.
             primary_key is in key order, and is empty for views and for tables

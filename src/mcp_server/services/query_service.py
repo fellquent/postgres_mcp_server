@@ -1,3 +1,5 @@
+"""Guarding, running and shaping the results of caller-supplied SELECTs."""
+
 import logging
 from typing import Any
 
@@ -9,11 +11,25 @@ logger = logging.getLogger(__name__)
 
 
 class QueryService:
+    """Validates a SELECT, runs it, and reports whether results were capped."""
+
     def __init__(self, query_repository: QueryRepository, settings: Settings):
         self._query_repo = query_repository
         self._settings = settings
 
     async def run_query(self, sql: str) -> dict[str, Any]:
+        """Validate and run `sql`, returning rows plus truncation metadata.
+
+        One row beyond max_rows is fetched so truncation can be detected
+        exactly rather than guessed; the extra row is never returned.
+
+        `truncated` means this server's cap was applied. A smaller LIMIT set by
+        the caller is honoured as intent and is not reported as truncation,
+        even when more rows would have matched.
+
+        Raises ValueError if the guard rejects the query or the database
+        refuses it.
+        """
         # guard first; rejected sql never opens a connection
         try:
             display_sql = validate_query(sql, self._settings.max_rows)   # raises ValueError
