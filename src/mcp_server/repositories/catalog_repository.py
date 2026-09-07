@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import inspect
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine.reflection import Inspector
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, NoSuchTableError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from mcp_server.repositories.connection import get_connection
@@ -46,6 +46,11 @@ class CatalogRepository:
         async with get_connection(self._engine) as conn:
             try:
                 result = await conn.run_sync(fn)
+            except NoSuchTableError as e:
+                logger.warning("catalog inspection: table not found: %s", e)
+                raise ValueError(
+                    f"Table '{e}' does not exist. Use list_tables to see available tables."
+                ) from e
             except DBAPIError as e:
                 logger.warning(
                     "catalog inspection failed after %.1f ms: %s",
