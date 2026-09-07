@@ -5,6 +5,7 @@ import logging
 from typing import Any
 
 from mcp_server.config import Settings
+from mcp_server.exceptions import SchemaNotAllowedError
 from mcp_server.repositories.catalog_repository import CatalogRepository
 
 logger = logging.getLogger(__name__)
@@ -22,18 +23,16 @@ class IntrospectionService:
         self.catalog_repository = catalog_repository
         self.settings = settings
 
-    def _require_allowed_schema(self, schema) -> None:
-        """Raise ValueError if `schema` is not in the configured allow-list."""
+    def _require_allowed_schema(self, schema: str) -> None:
+        """Raise SchemaNotAllowedError if `schema` is not in the configured allow-list."""
         if schema not in self.settings.allowed_schemas:
             logger.warning(
                 "schema denied: %s | allowed=%s", schema, self.settings.allowed_schemas
             )
-            raise ValueError(
-                f"Schema '{schema}' is not allowed. Allowed: {self.settings.allowed_schemas}"
-            )
+            raise SchemaNotAllowedError(schema, self.settings.allowed_schemas)
 
     async def list_tables(self, schema: str) -> list[dict[str, str]]:
-        """Relations in an allowed schema. Raises ValueError otherwise."""
+        """Relations in an allowed schema. Raises SchemaNotAllowedError otherwise."""
         self._require_allowed_schema(schema)
         return await self.catalog_repository.list_tables(schema)
 
@@ -51,9 +50,9 @@ class IntrospectionService:
         Composed from three repository calls so a caller gets everything it
         needs to write a correct query without further round trips.
 
-        Raises ValueError if the schema is not allowed, or if the table does
-        not exist -- an empty column list is the signal, since every real
-        relation has at least one column.
+        Raises SchemaNotAllowedError if the schema is not allowed, or
+        TableNotFoundError if the table does not exist (raised by the
+        repository layer via NoSuchTableError).
         """
         self._require_allowed_schema(schema)
         columns, pk, fks = await asyncio.gather(
@@ -61,12 +60,6 @@ class IntrospectionService:
             self.catalog_repository.get_primary_key(schema, table),
             self.catalog_repository.get_foreign_keys(schema, table),
         )
-        # empty columns means no such table
-        if not columns:
-            logger.info("table not found: %s.%s", schema, table)
-            raise ValueError(
-                f"Table {table} not found in schema {schema}. Use list_tables to see what exists."
-            )
         return {
             "schema": schema,
             "table": table,

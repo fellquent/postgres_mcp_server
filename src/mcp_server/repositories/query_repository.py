@@ -7,9 +7,16 @@ from time import perf_counter
 from typing import Any
 from uuid import UUID
 
+import psycopg
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from mcp_server.exceptions import (
+    DatabaseUnavailableError,
+    QueryFailedError,
+    QueryTimeoutError,
+    UnexpectedDatabaseError,
+)
 from mcp_server.repositories.connection import get_connection
 
 logger = logging.getLogger(__name__)
@@ -19,7 +26,7 @@ def _coerce_value(value: Any) -> Any:
     """Convert one database value into something JSON can represent."""
     # db types that json can't handle
     if isinstance(value, Decimal):
-         # str not float, avoid precision loss
+        # str not float, avoid precision loss
         return str(value)
     if isinstance(value, (datetime, date, time)):
         # datetime is a subclass of date; order!
@@ -31,10 +38,12 @@ def _coerce_value(value: Any) -> Any:
         return f"<{len(value)} bytes>"
     return value
 
+
 def _coerce_row(row: dict[str, Any]) -> dict[str, Any]:
     """Coerce every value in a row, returning a new dict."""
     # new dict
     return {key: _coerce_value(value) for key, value in row.items()}
+
 
 def _coerce_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Coerce every value in every row, leaving the input untouched."""
@@ -49,8 +58,9 @@ class QueryRepository:
     access regardless, so a mistake here is a bug, not a breach.
     """
 
-    def __init__(self, engine: AsyncEngine):
+    def __init__(self, engine: AsyncEngine, timeout_ms: int):
         self._engine = engine
+        self._timeout_ms = timeout_ms
 
     async def run_query(self, sql: str) -> list[dict[str, Any]]:
         """Run `sql` and return its rows, JSON-safe.
@@ -66,12 +76,36 @@ class QueryRepository:
             try:
                 result = await conn.exec_driver_sql(sql)
             except DBAPIError as e:
-                logger.warning(
-                    "query failed after %.1f ms: %s",
-                    (perf_counter() - started) * 1000,
-                    e,
+                duration_ms = (perf_counter() - started) * 1000
+
+                if isinstance(e.orig, psycopg.errors.QueryCanceled):
+                    logger.warning(
+                        "query timed out after %.1f ms: %s", duration_ms, e.orig
+                    )
+                    raise QueryTimeoutError(self._timeout_ms) from e
+
+                if isinstance(
+                    e.orig, (psycopg.errors.ProgrammingError, psycopg.errors.DataError)
+                ):
+                    logger.warning(
+                        "query failed after %.1f ms: %s", duration_ms, e.orig
+                    )
+                    raise QueryFailedError(str(e.orig)) from e
+
+                if isinstance(
+                    e.orig,
+                    (psycopg.errors.OperationalError, psycopg.errors.InterfaceError),
+                ):
+                    logger.error(
+                        "database unavailable after %.1f ms: %s", duration_ms, e.orig
+                    )
+                    raise DatabaseUnavailableError(str(e.orig)) from e
+
+                logger.error(
+                    "unexpected database error after %.1f ms: %s", duration_ms, e.orig
                 )
-                raise ValueError(e.orig) from e
+                raise UnexpectedDatabaseError(str(e.orig)) from e
+
             rows = [dict(row) for row in result.mappings().all()]
             logger.info(
                 "query ok: %d rows in %.1f ms",

@@ -4,6 +4,8 @@ from typing import Any
 
 from fastmcp.exceptions import ToolError
 
+from mcp_server.exceptions import UserError
+
 
 def register(mcp, service):
     """Attach the query tool to `mcp`.
@@ -50,5 +52,5 @@ def register(mcp, service):
         """
         try:
             return await service.run_query(query)
-        except ValueError as e:
+        except UserError as e:
             raise ToolError(str(e)) from e

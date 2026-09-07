@@ -88,15 +88,13 @@ REJECTED_IDS = [
     "invalid_syntax",
 ]
 
-@pytest.mark.parametrize(
-    "sql, max_rows, expected", ALLOWED_CASES, ids=ALLOWED_IDS
-)
+
+@pytest.mark.parametrize("sql, max_rows, expected", ALLOWED_CASES, ids=ALLOWED_IDS)
 def test_allowed_cases(sql, max_rows, expected):
     assert validate_query(sql, max_rows) == expected
 
-@pytest.mark.parametrize(
-    "sql", REJECTED_CASES, ids=REJECTED_IDS
-)
+
+@pytest.mark.parametrize("sql", REJECTED_CASES, ids=REJECTED_IDS)
 def test_rejected_cases(sql):
     with pytest.raises(ValueError):
         validate_query(sql, 100)

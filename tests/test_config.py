@@ -71,7 +71,12 @@ def test_settings_defaults(monkeypatch):
     monkeypatch.delenv("MCP_MAX_ROWS", raising=False)
     monkeypatch.delenv("MCP_ALLOWED_SCHEMAS", raising=False)
 
-    settings = Settings(_env_file=None, azure_client_id=uuid4(), azure_client_secret="x", azure_tenant_id=uuid4())
+    settings = Settings(
+        _env_file=None,
+        azure_client_id=uuid4(),
+        azure_client_secret="x",
+        azure_tenant_id=uuid4(),
+    )
     assert settings.max_rows == 100
     assert settings.allowed_schemas == ["public"]
 
@@ -80,7 +85,12 @@ def test_settings_env_vars_type(monkeypatch):
     monkeypatch.setenv("MCP_MAX_ROWS", "7")
     monkeypatch.setenv("MCP_ALLOWED_SCHEMAS", '["public", "my_schema"]')
 
-    settings = Settings(_env_file=None, azure_client_id=uuid4(), azure_client_secret="x", azure_tenant_id=uuid4())
+    settings = Settings(
+        _env_file=None,
+        azure_client_id=uuid4(),
+        azure_client_secret="x",
+        azure_tenant_id=uuid4(),
+    )
     assert settings.max_rows == 7
     assert settings.allowed_schemas == ["public", "my_schema"]
     assert isinstance(settings.allowed_schemas, list)

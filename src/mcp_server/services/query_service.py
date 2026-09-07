@@ -32,8 +32,12 @@ class QueryService:
         """
         # guard first; rejected sql never opens a connection
         try:
-            display_sql = validate_query(sql, self._settings.max_rows)   # raises ValueError
-            run_sql = validate_query(sql, self._settings.max_rows + 1)   # raises ValueError
+            display_sql = validate_query(
+                sql, self._settings.max_rows
+            )  # raises ValueError
+            run_sql = validate_query(
+                sql, self._settings.max_rows + 1
+            )  # raises ValueError
 
         except ValueError as e:
             logger.warning("query rejected: %s | sql=%s", e, sql)
@@ -41,15 +45,17 @@ class QueryService:
         rows = await self._query_repo.run_query(run_sql)
         if len(rows) > self._settings.max_rows:
             truncated = True
-            rows = rows[:self._settings.max_rows]
-            logger.debug("result hit max_rows=%d, flagged truncated", self._settings.max_rows)
+            rows = rows[: self._settings.max_rows]
+            logger.debug(
+                "result hit max_rows=%d, flagged truncated", self._settings.max_rows
+            )
         else:
             truncated = False
 
         return {
-            "sql" : display_sql,
-            "rows" : rows,
-            "row_count" : len(rows),
-            "truncated" : truncated,
-            "max_rows" : self._settings.max_rows
+            "sql": display_sql,
+            "rows": rows,
+            "row_count": len(rows),
+            "truncated": truncated,
+            "max_rows": self._settings.max_rows,
         }

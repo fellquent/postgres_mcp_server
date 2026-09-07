@@ -4,6 +4,8 @@ from typing import Any
 
 from fastmcp.exceptions import ToolError
 
+from mcp_server.exceptions import UserError
+
 
 def register(mcp, service):
     """Attach the schema tools to `mcp`.
@@ -12,6 +14,7 @@ def register(mcp, service):
     importing it back would be circular. Service errors are re-raised as
     ToolError, which is what reaches the caller as a readable message.
     """
+
     @mcp.tool
     async def list_tables(schema: str = "public") -> list[dict[str, str]]:
         """List the tables and views in a database schema.
@@ -38,7 +41,7 @@ def register(mcp, service):
         """
         try:
             return await service.list_tables(schema)
-        except ValueError as e:
+        except UserError as e:
             raise ToolError(str(e)) from e
 
     @mcp.tool
@@ -102,5 +105,5 @@ def register(mcp, service):
         """
         try:
             return await service.describe_table(schema, table)
-        except ValueError as e:
+        except UserError as e:
             raise ToolError(str(e)) from e

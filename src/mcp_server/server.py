@@ -39,14 +39,14 @@ mcp.add_middleware(
         logger=logging.getLogger("mcp_server.tools"),
         log_level=logging.INFO,
         include_payloads=True,
-        max_payload_length=500
+        max_payload_length=500,
     )
 )
 
 engine = build_engine(db_settings=db_settings)
 
 catalog_repository = CatalogRepository(engine)
-query_repository = QueryRepository(engine)
+query_repository = QueryRepository(engine, db_settings.statement_timeout_ms)
 
 introspection_service = IntrospectionService(catalog_repository, settings)
 query_service = QueryService(query_repository, settings)

@@ -15,7 +15,7 @@ class TestCoerceValue:
 
     def test_naive_datetime_becomes_isoformat(self):
         # postgres timestamp (no tz) comes back naive
-        value = datetime(2026, 1, 15, 10, 30, 0) # noqa: DTZ001
+        value = datetime(2026, 1, 15, 10, 30, 0)  # noqa: DTZ001
         assert _coerce_value(value) == "2026-01-15T10:30:00"
 
     def test_aware_datetime_keeps_offset(self):
@@ -59,12 +59,12 @@ class TestCoerceRow:
         row = {
             "id": 1,
             "price": Decimal("19.99"),
-            "created_at": datetime(2026, 1, 15, 10, 30, 0), # noqa: DTZ001
+            "created_at": datetime(2026, 1, 15, 10, 30, 0),  # noqa: DTZ001
             "name": "widget",
         }
         result = _coerce_row(row)
         assert result == {
-            "id": 1,    
+            "id": 1,
             "price": "19.99",
             "created_at": "2026-01-15T10:30:00",
             "name": "widget",
