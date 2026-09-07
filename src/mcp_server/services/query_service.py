@@ -4,8 +4,9 @@ import logging
 from typing import Any
 
 from mcp_server.config import Settings
+from mcp_server.exceptions import UnsafeQueryError
 from mcp_server.repositories.query_repository import QueryRepository
-from mcp_server.services.guard import validate_query
+from mcp_server.services.guard import apply_limit, validate_select
 
 logger = logging.getLogger(__name__)
 
@@ -27,19 +28,15 @@ class QueryService:
         the caller is honoured as intent and is not reported as truncation,
         even when more rows would have matched.
 
-        Raises ValueError if the guard rejects the query or the database
+        Raises UnsafeQueryError if the guard rejects the query or the database
         refuses it.
         """
         # guard first; rejected sql never opens a connection
         try:
-            display_sql = validate_query(
-                sql, self._settings.max_rows
-            )  # raises ValueError
-            run_sql = validate_query(
-                sql, self._settings.max_rows + 1
-            )  # raises ValueError
-
-        except ValueError as e:
+            expression = validate_select(sql)
+            display_sql = apply_limit(expression, self._settings.max_rows)
+            run_sql = apply_limit(expression, self._settings.max_rows + 1)
+        except UnsafeQueryError as e:
             logger.warning("query rejected: %s | sql=%s", e, sql)
             raise
         rows = await self._query_repo.run_query(run_sql)

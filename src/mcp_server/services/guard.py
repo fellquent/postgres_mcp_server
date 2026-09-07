@@ -16,20 +16,8 @@ FORBIDDEN_NODE_TYPES = {
 }
 FORBIDDEN_TYPES = tuple(FORBIDDEN_NODE_TYPES)
 
-
-def validate_query(sql_query: str, max_rows: int) -> str:
-    """Check that `sql_query` is a single read-only SELECT and cap its LIMIT.
-
-    Returns the query re-rendered from its parse tree, with a LIMIT of at most
-    `max_rows`. A smaller limit set by the caller is left alone.
-
-    Raises UnsafeQueryError, with a message naming what was rejected, if the
-    query fails to parse, contains more than one statement, is not a SELECT
-    or UNION, or contains a write anywhere in its tree -- including inside a
-    CTE, and including SELECT ... INTO and FOR UPDATE, which have a SELECT
-    root and no write node of their own.
-    """
-
+def validate_select(sql_query: str) -> exp.Expression:
+    """Validate and return the parsed expression. No LIMIT applied."""
     try:
         statements = parse(sql=sql_query, dialect="postgres")
     except sqlglot.ParseError as e:
@@ -62,9 +50,26 @@ def validate_query(sql_query: str, max_rows: int) -> str:
                 sql_query,
             )
 
-    existing_limit = root_node.args.get("limit")
-    current = int(existing_limit.expression.name) if existing_limit else None
-    if current is None or current > max_rows:
-        root_node = root_node.limit(max_rows)
+    return root_node
 
-    return root_node.sql(dialect="postgres")
+def apply_limit(expression: exp.Expression, max_rows: int) -> str:
+    """Render with a LIMIT of at most max_rows. Does not mutate the input."""
+    existing = expression.args.get("limit")
+    current = int(existing.expression.name) if existing else None
+    if current is None or current > max_rows:
+        expression = expression.limit(max_rows)
+    return expression.sql(dialect="postgres")
+
+def validate_query(sql_query: str, max_rows: int) -> str:
+    """Check that `sql_query` is a single read-only SELECT and cap its LIMIT.
+
+    Returns the query re-rendered from its parse tree, with a LIMIT of at most
+    `max_rows`. A smaller limit set by the caller is left alone.
+
+    Raises UnsafeQueryError, with a message naming what was rejected, if the
+    query fails to parse, contains more than one statement, is not a SELECT
+    or UNION, or contains a write anywhere in its tree -- including inside a
+    CTE, and including SELECT ... INTO and FOR UPDATE, which have a SELECT
+    root and no write node of their own.
+    """
+    return apply_limit(validate_select(sql_query), max_rows)
