@@ -74,7 +74,11 @@ class QueryRepository:
         started = perf_counter()
         async with get_connection(self._engine) as conn:
             try:
-                result = await conn.exec_driver_sql(sql)
+                # SQLAlchemy always passes a parameter set to the driver, so
+                # psycopg scans the SQL for placeholders and rejects a bare %
+                # (LIKE 'a%', the modulo operator). No parameters are ever
+                # bound here, so every % is literal and must be doubled
+                result = await conn.exec_driver_sql(sql.replace("%", "%%"))
             except DBAPIError as e:
                 duration_ms = (perf_counter() - started) * 1000
 
