@@ -96,7 +96,7 @@ class QueryRepository:
                     )
                     raise QueryFailedError(str(e.orig)) from e
 
-                if isinstance(
+                if isinstance(  
                     e.orig,
                     (psycopg.errors.OperationalError, psycopg.errors.InterfaceError),
                 ):

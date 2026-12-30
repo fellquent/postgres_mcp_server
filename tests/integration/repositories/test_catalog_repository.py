@@ -207,3 +207,35 @@ class TestDescribeTable:
     async def test_unknown_table_raises(self, catalog_repo):
         with pytest.raises(TableNotFoundError):
             await catalog_repo.describe_table("public", "nope")
+
+
+# ============================================================================
+# error translation
+# ============================================================================
+
+
+class TestErrorTranslation:
+    """Driver failures inside an inspection become CatalogError.
+
+    Cannot be provoked through the public methods against a healthy database,
+    so _run_inspection is exercised directly with a callable that raises what
+    SQLAlchemy would raise.
+    """
+
+    async def test_driver_error_becomes_catalog_error(self, catalog_repo):
+        from sqlalchemy.exc import DBAPIError
+
+        from mcp_server.exceptions import CatalogError
+
+        def _boom(sync_conn):
+            raise DBAPIError("SELECT 1", None, Exception("disk on fire"))
+
+        with pytest.raises(CatalogError, match="disk on fire"):
+            await catalog_repo._run_inspection(_boom)
+
+    async def test_no_such_table_becomes_table_not_found(self, catalog_repo):
+        # the branch the public methods do reach; pinned here too so the two
+        # translations sit side by side
+        with pytest.raises(TableNotFoundError) as exc:
+            await catalog_repo.describe_table("public", "nope")
+        assert exc.value.table == "nope"

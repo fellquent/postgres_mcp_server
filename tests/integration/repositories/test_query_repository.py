@@ -148,3 +148,46 @@ class TestReadOnly:
     async def test_data_is_intact_afterwards(self, query_repo):
         rows = await query_repo.run_query("SELECT count(*) AS n FROM books")
         assert rows[0]["n"] == 2
+
+
+# ============================================================================
+# driver failures
+# ============================================================================
+
+
+class TestDriverFailures:
+    """Connection-level failures become InternalError, never UserError.
+
+    A healthy database never produces these, so the connection's execute is
+    replaced with one that raises what psycopg would raise when the server
+    goes away mid-query. That is the one case that must not be reported to
+    the model as its own mistake.
+    """
+
+    async def test_operational_error_is_database_unavailable(self, query_repo, monkeypatch):
+        import psycopg
+        from sqlalchemy.exc import DBAPIError
+        from sqlalchemy.ext.asyncio import AsyncConnection
+
+        from mcp_server.exceptions import DatabaseUnavailableError
+
+        async def _gone(self, sql, *a, **k):
+            raise DBAPIError(sql, None, psycopg.OperationalError("server closed the connection"))
+
+        monkeypatch.setattr(AsyncConnection, "exec_driver_sql", _gone)
+
+        with pytest.raises(DatabaseUnavailableError, match="server closed"):
+            await query_repo.run_query("SELECT 1")
+
+    async def test_unknown_driver_error_is_unexpected(self, query_repo, monkeypatch):
+        import psycopg
+        from sqlalchemy.exc import DBAPIError
+        from sqlalchemy.ext.asyncio import AsyncConnection
+
+        async def _weird(self, sql, *a, **k):
+            raise DBAPIError(sql, None, psycopg.InternalError("something novel"))
+
+        monkeypatch.setattr(AsyncConnection, "exec_driver_sql", _weird)
+
+        with pytest.raises(UnexpectedDatabaseError, match="something novel"):
+            await query_repo.run_query("SELECT 1")
